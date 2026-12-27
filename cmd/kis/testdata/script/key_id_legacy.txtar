@@ -1,0 +1,57 @@
+# Issue #8. A repository made before key IDs has no .kis/keys/*.id files:
+# nothing is refused there (there is nothing to compare). The next rotation
+# writes the ID, and from then on a stale key is refused.
+
+cd app
+exec git init -q
+exec kis init -y --name owner
+exec git rm -q -f .kis/keys/default.id
+exec git add .
+exec git commit -qm 'init, as before key IDs'
+exec git remote add origin $REMOTE
+exec git push -q -u origin main
+! exists .kis/keys/default.id
+
+as ana
+exec kis keygen
+pubkey ANA
+as owner
+exec kis add ana $ANA
+exec git commit -qm ana
+exec git push -q
+
+# Without an ID, everything works as before.
+as ana
+cd $WORK
+exec git clone -q $REMOTE ana
+cd ana
+exec kis unlock
+! encrypted .env
+cp $WORK/env2 .env
+exec git add .env
+exec git commit -qm 'ana edits'
+exec git push -q
+exec kis status --check
+
+# The owner rotates: the ID appears, and ana's old key is now refused.
+as owner
+cd $WORK/app
+exec git pull -q
+exec kis rotate
+exists .kis/keys/default.id
+exec git commit -qm rotate
+exec git push -q
+
+as ana
+cd $WORK/ana
+exec git pull -q
+cp $WORK/env3 .env
+! exec git add .env
+stderr 'kis unlock'
+
+-- app/.env --
+DB=v1
+-- env2 --
+DB=v2
+-- env3 --
+DB=v3

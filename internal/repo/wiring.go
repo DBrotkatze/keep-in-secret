@@ -56,8 +56,13 @@ func (r *Repo) GitConfigured() bool {
 	return err == nil && v != ""
 }
 
-func (r *Repo) hookPath() (string, error) {
-	p, err := r.Git("rev-parse", "--git-path", "hooks/pre-commit")
+// hooks are the git hooks that run `kis precommit`: pre-commit for commits,
+// and pre-merge-commit for the commit git makes by itself when a merge has
+// no conflict, which skips pre-commit and the clean filter (#8).
+var hooks = []string{"pre-commit", "pre-merge-commit"}
+
+func (r *Repo) hookPath(name string) (string, error) {
+	p, err := r.Git("rev-parse", "--git-path", "hooks/"+name)
 	if err != nil {
 		return "", err
 	}
@@ -67,33 +72,46 @@ func (r *Repo) hookPath() (string, error) {
 	return p, nil
 }
 
+// HookInstalled reports whether every kis hook runs the check.
 func (r *Repo) HookInstalled() bool {
-	p, err := r.hookPath()
-	if err != nil {
-		return false
+	for _, h := range hooks {
+		p, err := r.hookPath(h)
+		if err != nil {
+			return false
+		}
+		data, err := os.ReadFile(p)
+		if err != nil || !hasHook(string(data)) {
+			return false
+		}
 	}
-	data, err := os.ReadFile(p)
-	return err == nil && hasHook(string(data))
+	return true
 }
 
-// InstallHook writes the pre-commit safety check. An existing hook is left
-// alone and a warning describing the line to add is returned instead.
+// InstallHook writes the pre-commit and pre-merge-commit safety checks. An
+// existing hook is left alone and a warning describing the line to add is
+// returned instead.
 func (r *Repo) InstallHook() (warning string, err error) {
-	p, err := r.hookPath()
-	if err != nil {
-		return "", err
-	}
 	line := Binary() + " precommit || exit 1"
-	data, err := os.ReadFile(p)
-	if err == nil {
-		if hasHook(string(data)) {
-			return "", nil
+	var warnings []string
+	for _, h := range hooks {
+		p, err := r.hookPath(h)
+		if err != nil {
+			return "", err
 		}
-		return fmt.Sprintf("%s already exists; add this line to it so plaintext secrets are blocked:\n    %s", p, line), nil
+		data, err := os.ReadFile(p)
+		if err == nil {
+			if !hasHook(string(data)) {
+				warnings = append(warnings, fmt.Sprintf("%s already exists; add this line to it so plaintext secrets are blocked:\n    %s", p, line))
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return "", err
+		}
+		script := "#!/bin/sh\n# Installed by kis: blocks commits that would store secrets in plaintext or with an old key.\n" + line + "\n"
+		if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+			return "", err
+		}
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return "", err
-	}
-	script := "#!/bin/sh\n# Installed by kis: blocks commits that would store secrets in plaintext.\n" + line + "\n"
-	return "", os.WriteFile(p, []byte(script), 0o755)
+	return strings.Join(warnings, "\n"), nil
 }

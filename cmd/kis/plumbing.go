@@ -40,6 +40,13 @@ var keySource = filter.Cached(filter.Keys{
 		}
 		return groups[path], nil
 	},
+	Decrypter: func(data []byte) (*crypt.Cipher, error) {
+		r, err := openRepo()
+		if err != nil {
+			return nil, err
+		}
+		return r.CipherFor(data)
+	},
 })
 
 func argPath(args []string) string {
@@ -110,6 +117,15 @@ func cmdPrecommit([]string) error {
 		fmt.Fprintln(os.Stderr, "     Run `kis sync` to re-encrypt them (you need the key of both groups).")
 		return exitError{}
 	}
+	old, err := r.StagedOldKey()
+	if err != nil {
+		return err
+	}
+	if len(old) > 0 {
+		fmt.Fprintf(os.Stderr, "kis: commit blocked, these files are encrypted with an old key (anyone who had it, removed partners included, could read them):\n    %s\n", strings.Join(old, "\n    "))
+		fmt.Fprintln(os.Stderr, "     Run `kis unlock` to re-encrypt them with the current key, then commit again.")
+		return exitError{}
+	}
 	bad, err := r.StagedPlaintext()
 	if err != nil {
 		return err
@@ -155,6 +171,8 @@ func cmdMerge(args []string) error {
 		fmt.Fprintf(os.Stderr, "kis: cannot merge %s: %v\n", path, err)
 		return exitError{}
 	}
+	// Each side is decrypted with the key its header names: after a rotation
+	// one side can use a retired key this clone still has.
 	r, err := repo.Open()
 	if err != nil {
 		return err
@@ -171,8 +189,12 @@ func cmdMerge(args []string) error {
 		if err != nil {
 			return err
 		}
-		if g, ok := crypt.GroupOf(data); ok {
-			side, err := keySource.Cipher(g)
+		if crypt.IsEncrypted(data) {
+			side, err := keySource.Decrypter(data)
+			if errors.Is(err, crypt.ErrUnknownKey) {
+				fmt.Fprintf(os.Stderr, "kis: cannot merge %s: one side is encrypted with a key this clone doesn't have (the key was rotated): run `kis unlock`, then resolve the conflict\n", path)
+				return exitError{}
+			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "kis: cannot merge %s: %v\n", path, err)
 				return exitError{}

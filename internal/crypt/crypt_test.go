@@ -32,7 +32,7 @@ func TestRejectsTamperingAndWrongKey(t *testing.T) {
 	c1, _ := New(NewKey())
 	c2, _ := New(NewKey())
 	ct := c1.Encrypt([]byte("SECRET=1"))
-	if _, err := c2.Decrypt(ct); err != ErrAuth {
+	if _, err := c2.Decrypt(ct); err != ErrWrongKey {
 		t.Fatalf("wrong key: got %v", err)
 	}
 	ct[len(ct)-1] ^= 1
@@ -53,8 +53,8 @@ func TestGroups(t *testing.T) {
 	}
 	plain := []byte("DB=prod\n")
 	ct := prod.Encrypt(plain)
-	if !IsEncrypted(ct) || !bytes.HasPrefix(ct, MagicV2) {
-		t.Fatalf("group file must use v2: %q", ct[:12])
+	if !IsEncrypted(ct) || !bytes.HasPrefix(ct, MagicV3) {
+		t.Fatalf("group file must use v3: %q", ct[:12])
 	}
 	if g, ok := GroupOf(ct); !ok || g != "prod" {
 		t.Fatalf("GroupOf = %q, %v", g, ok)
@@ -71,8 +71,9 @@ func TestGroups(t *testing.T) {
 	}
 	// Renaming the group in the header breaks authentication.
 	staging, _ := NewGroup(master, "stage")
-	forged := append(append([]byte{}, MagicV2...), byte(5))
-	forged = append(append(forged, "stage"...), ct[len(MagicV2)+1+4:]...)
+	idEnd := len(MagicV3) + keyIDSize
+	forged := append(append([]byte{}, ct[:idEnd]...), byte(5))
+	forged = append(append(forged, "stage"...), ct[idEnd+1+4:]...)
 	if _, err := staging.Decrypt(forged); err != ErrAuth {
 		t.Fatalf("forged group: %v", err)
 	}

@@ -20,7 +20,7 @@ stdout '3\. Give partners access: +kis add NAME KEY +\(key formats: kis add -h\)
 ! stderr .
 
 # Exactly these files appear or change in the repo.
-changed before +.gitencrypt +.gitattributes ~.gitignore +AGENTS.md +.kis/config.toml +.kis/recipients.toml +.kis/keys/owner.age ~.git/config +.git/hooks/pre-commit +.git/kis/key
+changed before +.gitencrypt +.gitattributes ~.gitignore +AGENTS.md +.kis/config.toml +.kis/recipients.toml +.kis/keys/owner.age +.kis/keys/default.id ~.git/config +.git/hooks/pre-commit +.git/hooks/pre-merge-commit +.git/kis/key
 
 # The personal key lives outside the repo, private.
 exists $KIS_KEY
@@ -101,6 +101,7 @@ A  .gitattributes
 A  .gitencrypt
 A  .gitignore
 A  .kis/config.toml
+A  .kis/keys/default.id
 A  .kis/keys/owner.age
 A  .kis/recipients.toml
 A  AGENTS.md

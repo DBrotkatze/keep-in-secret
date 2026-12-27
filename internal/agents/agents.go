@@ -43,6 +43,10 @@ is plaintext, git history and the remote only hold ciphertext.
   or isn't in that file's group (~.gitencrypt~ lines ending in ~@GROUP~). That is
   expected: leave the file alone. ~kis unlock~ needs the developer's private key,
   or on CI and cloud agents the ~KIS_PRIVATE_KEY~ secret (~kis add NAME --new-key~).
+- If kis says this clone's key is out of date (~the key was rotated~) after a
+  pull, run ~kis unlock~ before committing secret files: someone ran
+  ~kis remove~ or ~kis rotate~. Never work around the refusal: with the old key,
+  removed partners could read what you commit.
 - In a fresh clone, run ~kis unlock~ first, even without a key: it sets git up
   so secret files can't be committed in plaintext. If it says you have no
   access, leave secret files alone and ask the developer.

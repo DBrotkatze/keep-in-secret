@@ -80,7 +80,7 @@ exec kis remove partner
 stdout '✓ new repository key for owner; re-encrypted 1 file\(s\)'
 stdout '✓ removed partner'
 stdout 'partner can still read every secret in past commits'
-changed before-remove ~.kis/recipients.toml ~.kis/keys/owner.age -.kis/keys/partner.age ~.git/kis/key
+changed before-remove ~.kis/recipients.toml ~.kis/keys/owner.age -.kis/keys/partner.age ~.kis/keys/default.id ~.git/kis/key
 ! grep partner .kis/recipients.toml
 cmp .env $WORK/v2
 exec git status --porcelain

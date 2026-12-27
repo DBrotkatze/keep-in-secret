@@ -18,8 +18,12 @@ import (
 // Keys gives the filter the cipher of each group and the group each path
 // belongs to (its kis-group attribute; crypt.DefaultGroup when unset).
 type Keys struct {
-	Cipher  func(group string) (*crypt.Cipher, error) // error when that key is unavailable
+	Cipher  func(group string) (*crypt.Cipher, error) // error when that key is unavailable or out of date
 	GroupOf func(path string) (string, error)
+	// Decrypter returns the cipher that opens data, chosen by its header
+	// (group and key ID): crypt.ErrUnknownKey when this clone has the group
+	// but not that key. Nil means Cipher(group).
+	Decrypter func(data []byte) (*crypt.Cipher, error)
 }
 
 // Clean encrypts plaintext on its way into git with the key of the path's
@@ -41,15 +45,26 @@ func Clean(data []byte, path string, keys Keys) ([]byte, error) {
 	return c.Encrypt(data), nil
 }
 
-// Smudge decrypts content on its way out of git, with the key of the group
-// named in its header. Without that key, or with one that does not match,
-// the ciphertext is passed through unchanged so checkouts never fail.
+// Smudge decrypts content on its way out of git, with the key its header
+// names. Without that key, or with one that does not match, the ciphertext
+// is passed through unchanged so checkouts never fail. A clone that holds the
+// group but not that key (the key was rotated) is told how to get it.
 func Smudge(data []byte, path string, keys Keys) []byte {
 	group, ok := crypt.GroupOf(data)
 	if !ok {
 		return data
 	}
-	c, err := keys.Cipher(group)
+	var c *crypt.Cipher
+	var err error
+	if keys.Decrypter != nil {
+		c, err = keys.Decrypter(data)
+	} else {
+		c, err = keys.Cipher(group)
+	}
+	if errors.Is(err, crypt.ErrUnknownKey) {
+		fmt.Fprintf(os.Stderr, "kis: cannot decrypt %s: it is encrypted with a key this clone doesn't have (the key was rotated?): run `kis unlock`\n", path)
+		return data
+	}
 	if err != nil {
 		return data
 	}
@@ -76,7 +91,21 @@ func Cached(keys Keys) Keys {
 		}
 		return e.c, e.err
 	}
-	return Keys{Cipher: cipher, GroupOf: keys.GroupOf}
+	var decrypter func([]byte) (*crypt.Cipher, error)
+	if keys.Decrypter != nil {
+		byHeader := map[string]entry{}
+		decrypter = func(data []byte) (*crypt.Cipher, error) {
+			group, id, _ := crypt.HeaderOf(data)
+			k := group + "\x00" + id
+			e, ok := byHeader[k]
+			if !ok {
+				e.c, e.err = keys.Decrypter(data)
+				byHeader[k] = e
+			}
+			return e.c, e.err
+		}
+	}
+	return Keys{Cipher: cipher, GroupOf: keys.GroupOf, Decrypter: decrypter}
 }
 
 const maxPktData = 65516

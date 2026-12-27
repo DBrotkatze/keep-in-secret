@@ -192,9 +192,8 @@ If the key leaked, also know:
 - Rotating only protects commits made after it. With the leaked key, someone
   with a copy of the repository can still decrypt everything committed
   before, so change the secret values themselves (passwords, API keys).
-- Every partner has to run `kis unlock` after pulling. Until they do, the
-  files they commit are still encrypted with the old repository key, which
-  the leaked key opens (issue #8).
+- Every partner has to run `kis unlock` after pulling. Until they do, kis
+  refuses to encrypt secret files in their clone (`the key was rotated`).
 
 When every repository is done, delete `~/.config/kis/identity.bak`.
 
@@ -305,22 +304,76 @@ member of. This is expected: you can keep working and committing around it.
 **What to do:** if you need it, ask a member of the group to run
 `kis add YOUR_NAME --group G`, then run `kis unlock`.
 
-### `.env` stays binary after `git pull`, with `kis: cannot decrypt .env`
+### `this clone's repository key is out of date: the key was rotated`
 
-**Cause:** this clone has an old repository key cached. Usually someone ran
-`kis remove` or `kis rotate`, which replaced the key. kis does not pick up the
-new key on its own (issue #8).
+Also `this clone's key for group G is out of date`, after `refusing to store
+FILE in plaintext` on `git add`, from `kis add`, `kis remove`, `kis rotate`,
+and in `kis status` (`unlocked, but the key is OUT OF DATE`).
 
-**What to do:** run `kis unlock`. Until you do, don't commit secret files
-from this clone: they would be encrypted with the old key.
+**Cause:** someone ran `kis remove` or `kis rotate`, which replaced the key,
+and this clone still has the old one cached. The removed partner has the old
+key, so kis refuses to encrypt anything new with it. `.kis/keys/G.id` names
+the current key; the cached one doesn't match.
 
-### A commit made with the old key can't be decrypted by the others
+**What to do:** run `kis unlock`. Then `git add` again.
 
-**Cause:** someone committed a secret file before running `kis unlock` after
-a rotation (issue #8). Partners with the new key can't read it, and the
-removed partner can.
+### `kis: cannot decrypt FILE: it is encrypted with a key this clone doesn't have (the key was rotated?)`
 
-_Not documented yet._
+**Cause:** a `git pull` or checkout brought FILE encrypted with a newer key of
+its group. FILE stays ciphertext on disk.
+
+**What to do:** run `kis unlock`. If it then says you have no access, you were
+removed from the repository (or from FILE's group).
+
+### `commit blocked, these files are encrypted with an old key`
+
+**Cause:** the commit would store FILE encrypted with a key that is no longer
+its group's current key. Usually a branch made before a rotation is being
+merged after it: the branch's file still uses the old key, which the removed
+partner has. The check also runs for the commit git makes by itself when a
+merge has no conflict (the `pre-merge-commit` hook), which then stops before
+committing and leaves the merge in progress.
+
+**What to do:** run `kis unlock`. It re-encrypts those files with the current
+key in the index (`re-encrypted with the current key (they used an old one)`).
+Then commit again; for a merge, `git commit` finishes it.
+
+### `kis status`: `FILE: encrypted with an old key of group G, not the current one`
+
+**Cause:** the commit you have checked out already stores FILE with an old
+key, for example after a branch made before a rotation was merged on GitHub
+(where no kis check runs). Whoever had that key, removed partners included,
+can read FILE's value. Other commits are not blocked by it.
+
+**What to do:** run `kis unlock`, which re-encrypts FILE if this clone has the
+old key (it keeps the keys it had before each rotation) or the plaintext.
+Then commit and push. If it says `can't decrypt FILE: it is encrypted with a
+key this clone never had`, someone who had the old key (the person who
+committed FILE, or anyone in its group before the rotation) runs `kis unlock`
+in their clone and commits. If the removed partner could reach that commit,
+change the values in FILE.
+
+### `cannot merge FILE: one side is encrypted with a key this clone doesn't have`
+
+**Cause:** you are merging a branch where FILE was re-encrypted with a newer
+key (a rotation happened there), and this clone only has the older key. git
+reports a conflict on FILE.
+
+**What to do:** run `kis unlock` (the merge's `.kis/` already holds your new
+access file), then resolve the conflict in FILE and `git add` it.
+
+### `.kis/keys/G.id is damaged (a merge conflict?)`
+
+**Cause:** two branches each rotated G's key, and merging them left conflict
+markers in `.kis/keys/G.id` (and in the `.age` files of G). kis can't tell
+which key is current.
+
+**What to do:** resolve the conflict by keeping **one side** for all of G's
+key files together: `.kis/keys/G.id` and G's access files (`.kis/keys/G/*.age`;
+for the default group, `.kis/keys/default.id` and the top-level `.age` files).
+Mixing sides leaves an ID that matches no access file. Then `git add` them and
+run `kis unlock`. Files encrypted with the other side's key are reported by
+`kis status`: whoever holds that key runs `kis unlock` and commits.
 
 ### `kis remove`: `NAME had no key file in any group, so no group key was rotated`
 
@@ -355,7 +408,7 @@ If nobody left on the team is in G, its secrets are already lost to you, and
 you can delete the group by hand. kis has no command for this.
 
 ```sh
-git rm -r .kis/keys/G
+git rm -r .kis/keys/G .kis/keys/G.id
 # delete the line  NAME = [...]  from .kis/recipients.toml
 # delete the  @G  lines from .gitencrypt
 git rm FILE                        # each file that was in G

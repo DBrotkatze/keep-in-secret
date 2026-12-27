@@ -24,16 +24,20 @@ A repository uses kis if it has a `.kis/` directory and a `.gitencrypt` file.
 - "Safe to push" covers only files matched by `.gitencrypt`; kis does not scan
   other files for hardcoded secrets.
 - Use `kis status --json` to read state as data. Fields: `initialized`,
-  `safe_to_push`, `encrypted_files`, `unlocked`, `files[].state` (`encrypted`, `plaintext-index`,
-  `plaintext-head`, `wrong-group`, `untracked`, `ignored`; plus `group`,
-  `readable`), `groups[]`, `you` (the partner this machine acts as; absent when
+  `safe_to_push`, `encrypted_files`, `unlocked`, `key_out_of_date`, `files[].state`
+  (`encrypted`, `plaintext-index`, `plaintext-head`, `wrong-group`, `old-key`,
+  `conflict`, `untracked`, `ignored`; plus `group`, `readable`), `groups[]`, `you` (the partner this machine acts as; absent when
   no key here has access) with `your_key`, and `problems[]` with `severity`
   (`error` blocks a push, `warning` does not), `path`, `commit`, `message`, `fix`.
 - To encrypt another file: add its path to `.gitencrypt` (gitignore syntax), then
   run `kis sync`. Never edit the kis block of `.gitattributes` by hand.
-- A secret file that is binary and starts with the bytes `\0KIS\0v1\0` means
+- A secret file that is binary and starts with the bytes `\0KIS\0` means
   this clone is locked. `kis unlock` needs the developer's private key; ask
   them rather than working around it.
+- If kis says this clone's key is out of date (`the key was rotated`) after a
+  pull, run `kis unlock` before committing secret files: someone ran
+  `kis remove` or `kis rotate`. Never work around the refusal: with the old key,
+  removed partners could read what you commit.
 - In a fresh clone, run `kis unlock` first, even without a key: it sets git up
   so secret files can't be committed in plaintext (`git add` then refuses a
   secret file holding plaintext: `refusing to store FILE in plaintext:
