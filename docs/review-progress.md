@@ -26,17 +26,17 @@ Started 2026-11-25. Last updated 2026-12-27.
 10. `kis sync`
 11. `kis version`
 12. The git plumbing kis installs: `clean`/`smudge` filters, merge driver,
-    pre-commit hook.
+    pre-commit and pre-merge-commit hooks.
 
 ## `kis unlock` findings
 
-1. Stale key after a rotation: a partner who doesn't re-run `kis unlock`
+1. ~~Stale key after a rotation: a partner who doesn't re-run `kis unlock`
    keeps encrypting with the retired key, which the removed partner can
-   read. Fix: a key ID per group (#8). Scenarios `stale_key_*.txtar` on
-   branch `fix/8-stale-key`.
+   read~~. Fixed with a key ID per group (#8, PR #50, released in v0.4.0).
+   Scenarios `stale_key_*.txtar` and `key_id_legacy.txtar`.
 2. One damaged `.kis/keys/*.age` file blocks unlock for everyone whose name
    sorts after it, and the error doesn't name it (#39). Scenarios
-   `broken_access_file_*.txtar` on branch `fix/39-broken-access-file`.
+   `broken_access_file_*.txtar` in draft PR #51; the fix is next.
 3. Unlock brings back a secret deleted from disk without staging the
    deletion (#43). Decision: not a bug to guard. Nothing is lost or leaked,
    and the behaviour is pinned by `deleted_tracked_secret.txtar`. To do: a
@@ -46,9 +46,9 @@ Started 2026-11-25. Last updated 2026-12-27.
 5. ~~Every command finds your key through `keys.Resolve`~~: confirmed.
    Cosmetic: `noteOtherIdentity` (keygen) reads the environment variables
    itself.
-6. During a merge with a conflict on `.env`, `kis status` lists `.env` once
-   per conflict stage and says "safe to push: yes". To decide: file an
-   issue.
+6. ~~During a merge with a conflict on `.env`, `kis status` lists `.env`
+   once per conflict stage and says "safe to push: yes"~~. Fixed with #8: it
+   is listed once, as a conflict, and fails `--check`.
 
 ## Loose ends
 
