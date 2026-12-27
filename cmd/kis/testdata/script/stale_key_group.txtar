@@ -1,0 +1,87 @@
+# Issue #8, for a named group. Owner, ana and ops are in group prod. The
+# owner removes ops from prod, which rotates only prod's key
+# (.kis/keys/prod.id changes). Ana pulls without kis unlock: she can still
+# commit default-group files, but encrypting .env.production with her stale
+# prod key is refused until she unlocks.
+
+cd app
+exec git init -q
+exec kis init -y --name owner
+exec git add .
+exec git commit -qm init
+exec git remote add origin $REMOTE
+exec git push -q -u origin main
+as ana
+exec kis keygen
+pubkey ANA
+as ops
+exec kis keygen
+pubkey OPS
+as owner
+exec kis add ana $ANA
+cp $WORK/gitencrypt .gitencrypt
+cp $WORK/prod .env.production
+exec kis sync
+exec kis add ana --group prod
+exec kis add ops $OPS --group prod
+exec git add .
+exec git commit -qm 'prod group'
+exec git push -q
+as ana
+cd $WORK
+exec git clone -q $REMOTE ana
+cd ana
+exec kis unlock
+as ops
+cd $WORK
+exec git clone -q $REMOTE ops
+cd ops
+exec kis unlock
+
+# The owner removes ops from prod: only prod's key rotates.
+as owner
+cd $WORK/app
+exec kis remove ops --group prod
+exec git commit -qm 'remove ops from prod'
+exec git push -q
+
+# Ana's default key is still current: .env commits as usual.
+as ana
+cd $WORK/ana
+exec git pull -q
+cp $WORK/env .env
+exec git add .env
+exec git commit -qm 'default change'
+
+# Her prod key is stale: refused, and kis status names the group.
+cp $WORK/prod2 .env.production
+! exec git add .env.production
+stderr 'group prod'
+stderr 'kis unlock'
+! exec kis status --check
+stdout 'key for group prod is out of date'
+
+exec kis unlock
+cp $WORK/prod2 .env.production
+exec git add .env.production
+exec git commit -qm 'prod change'
+exec git push -q
+
+# Ops, removed from prod, still has the old prod key cached: the new value
+# stays encrypted for ops.
+as ops
+cd $WORK/ops
+exec git pull -q
+encrypted .env.production
+
+-- app/.env --
+DB=v1
+-- gitencrypt --
+.env
+.env.production @prod
+-- prod --
+PROD=1
+-- prod2 --
+PROD=2
+-- env --
+DB=v2

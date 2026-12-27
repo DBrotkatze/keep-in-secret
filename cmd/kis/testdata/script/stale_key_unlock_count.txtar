@@ -1,7 +1,9 @@
 # Issue #8. kis unlock must not report as decrypted a file encrypted with a
 # key this clone never had, and must name it. Here: ana's branch, made
 # before the rotation, adds .env.staging (K1) and is merged on a server
-# without kis; the owner only has K2.
+# without kis. Carol, added after the rotation, only ever had K2. The owner
+# had K1 (kept as a retired key when the rotation replaced it), so the
+# owner's unlock re-encrypts the file instead.
 
 # Setup: owner, ana and bob share the repository (bob only so the owner can
 # remove him); ana's clone is unlocked with the first repository key (K1).
@@ -51,14 +53,42 @@ cd server
 exec git merge -q -m 'Merge pull request' origin/feature
 exec git push -q
 
-# The owner can't decrypt .env.staging: unlock must say so, not count it.
+# The owner adds carol, who only ever gets K2.
+as carol
+exec kis keygen
+pubkey CAROL
 as owner
 cd $WORK/app
 exec git pull -q
+exec kis add carol $CAROL
+exec git commit -qm carol
+exec git push -q
+
+# Carol can't decrypt .env.staging: unlock must say so, not count it.
+as carol
+cd $WORK
+exec git clone -q $REMOTE carol
+cd carol
 exec kis unlock
-! stdout 'decrypted [1-9]'
-stderr '\.env\.staging'
+# .env decrypts; .env.staging must not be counted (before the fix: 2).
+stdout 'decrypted 1 file\(s\)'
+stderr 'can''t decrypt \.env\.staging'
+! encrypted .env
 encrypted .env.staging
+
+# The owner still has K1 (retired): unlock re-encrypts .env.staging with K2,
+# and once that is committed carol reads it.
+as owner
+cd $WORK/app
+exec kis unlock
+stdout 're-encrypted with the current key.*\.env\.staging'
+exec git commit -qm 're-encrypt .env.staging'
+exec git push -q
+as carol
+cd $WORK/carol
+exec git pull -q
+! encrypted .env.staging
+grep 'STG=staging-secret' .env.staging
 
 -- app/.env --
 DB=v1

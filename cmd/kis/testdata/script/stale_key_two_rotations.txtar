@@ -47,7 +47,7 @@ cd $WORK/ana
 exec git fetch -q
 ! exec git merge -m 'merge main' origin/main
 stdout 'CONFLICT.*\.kis/keys/'
-exec git checkout --theirs -- .kis/keys/ana.age .kis/keys/owner.age
+exec git checkout origin/main -- .kis/keys
 exec git rm -q .kis/keys/bob.age
 exec git add .kis/keys
 ! exec kis status --check

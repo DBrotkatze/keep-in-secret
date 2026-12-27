@@ -57,7 +57,10 @@ exec git fetch -q
 ! exec git merge -m 'merge main' origin/main
 stderr 'kis unlock'
 exec kis unlock
+stdout 're-encrypted with the current key.*\.env\.staging'
 exec git commit -qm 'merge main'
+# Still a merge commit: refusing it kept git's merge in progress.
+exec git rev-parse --verify HEAD^2
 exec git push -q -u origin feature
 
 as owner
