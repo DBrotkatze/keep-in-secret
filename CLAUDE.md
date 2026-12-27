@@ -19,16 +19,20 @@ failing before the fix exists.
    failure must be the bug itself (the plaintext commit, the missing
    rotation), not a typo in the test. If a scenario already passes, either the
    bug isn't what the issue says, or the test doesn't reach it: fix the test
-   before going further.
+   before going further. Commit the scenarios alone: this **test commit**
+   comes before any code change on the branch.
 3. **Fix the code.** Keep the change to what the issue needs; follow the
    decisions below.
 4. **Run the new tests, then everything:** `gofmt -l .` (prints nothing),
    `go vet ./...`, `make test`, and `make fuzz FUZZTIME=10s` when crypto or
    the filter protocol changed. If diagrams changed, regenerate them with
    `python3 docs/diagrams/generate.py docs/diagrams/kis-flows.drawio`.
-5. **Prove the guard once more:** undo the fix for a moment (in a scratch
-   copy, never committed) and check the new test fails; then restore it.
-   Steps 2 and 5 together show the test catches the bug before and after.
+5. **Prove the guard once more:** check out the test commit
+   (`git switch --detach <test commit>`), run the new scenarios and check
+   they still fail, then switch back. For a fix in several parts, also undo
+   each part on its own (in a scratch copy, never committed) and check that a
+   test catches it. Steps 2 and 5 together show the test catches the bug
+   before and after.
 6. **Document** what users or agents see differently: README, `docs/llms.txt`,
    the `AGENTS.md` section (`Block` in `internal/agents/agents.go`, kept in
    sync with `llms.txt` by `internal/agents/agents_test.go`),
@@ -42,6 +46,48 @@ failing before the fix exists.
 Docs-only changes skip steps 1, 2 and 5, unless the docs make a promise that
 a test can check (see `TestCatalogMatches` for the patterns catalog, and
 `TestBlockAndLLMsTxtAgree` for the agent rules).
+
+## How to test
+
+kis is tested by running it the way users do: real git, real filters and
+hooks, several people sharing one remote. Nothing is mocked.
+
+| Layer | Where | Run |
+|---|---|---|
+| End-to-end scenarios (the main layer) | `cmd/kis/testdata/script/*.txtar` | `make test-e2e`; one: `go test ./cmd/kis -run TestScripts/NAME -v` |
+| Unit tests | `*_test.go` next to the code in `internal/` | `make test` |
+| Fuzz (crypto, filter protocol) | `internal/crypt`, `internal/filter` | `make fuzz FUZZTIME=10s` |
+| Distros and git versions | `test/docker/` | `make test-docker` (needs Docker) |
+
+Scenarios use [testscript](https://pkg.go.dev/github.com/rogpeppe/go-internal/testscript):
+the test binary is also `kis`, so when git calls the filters or the
+pre-commit hook it runs the code under test. Each scenario gets its own
+`$WORK`, a bare `$REMOTE` that plays GitHub, and `as NAME` to switch people
+(own `$HOME`, keys, git identity). The language and kis's own assertion
+commands are in `cmd/kis/testdata/script/README.md`.
+
+**Rules:**
+
+- **Explore in `.txtar`, not in shell scripts.** When reviewing a command or
+  checking a bug report, write the steps as a scenario right away and run it
+  with `-testwork` to inspect `$WORK`. A confirmed finding is then already a
+  test, and the issue's "Tests" section names the file. Use a shell script
+  only for what testscript can't do, and say why in the PR.
+- **Assert the correct behaviour, not today's.** For a known bug, the
+  scenario says what *should* happen, so it fails until the fix lands.
+- **One file per case for a bug** (`stale_key_commit.txtar`,
+  `stale_key_add.txtar`, …), so each case fails for its own reason and a
+  fixed case can't hide a broken one. Start each file with a comment naming
+  the issue and what the scenario proves.
+- **Assert outcomes over wording.** Prefer `stored`, `encrypted`, `changed`
+  and the exit code. Match messages on the words that carry the fix (`kis
+  unlock`, the file name), so a reworded message doesn't break the test.
+- **Scenarios for unfixed bugs never go to `main`**, which must stay green.
+  They are the test commit on the issue's fix branch, pushed with a draft PR
+  (`Fixes #N`) so the open work is tracked. The fix goes on the same branch.
+- **Missing assertion? Add a command** to `scriptCmds` in
+  `cmd/kis/script_test.go` and document it in the README table, instead of
+  repeating shell pipelines in scenarios.
 
 ## Decisions
 
