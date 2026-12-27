@@ -1,0 +1,58 @@
+# Behaviour review: progress
+
+We review every kis command one at a time: the basic path first, then each
+flag, and how much complexity it adds. Each finding becomes a test scenario
+(see "How to test" in [CLAUDE.md](../CLAUDE.md)), then either a fix, an
+issue, or a documented decision. Done items are crossed out.
+
+Started 2026-11-25. Last updated 2026-12-27.
+
+## Commands
+
+1. ~~`kis init`~~: identity selection, `--identity`, `KIS_PRIVATE_KEY`,
+   `github:USER`, groups, names, presets, `.gitignore`/`.gitencrypt` sync,
+   `.env*.local`, plaintext already in HEAD, ECDSA keys. `--ssh` removed.
+2. ~~`kis keygen`~~: `--force` never deletes an older backup without asking
+   (#31).
+3. ~~`kis add`~~: wrong arguments (#32), "replaced the keys of NAME" (#33),
+   `--group` takes one group (#34), `--force` skips groups you can't open and
+   `github:USER` times out (#35).
+4. `kis unlock`: reviewed, fixes in progress (below).
+5. `kis pubkey`
+6. `kis remove`
+7. `kis rotate`
+8. `kis lock`
+9. `kis status`
+10. `kis sync`
+11. `kis version`
+12. The git plumbing kis installs: `clean`/`smudge` filters, merge driver,
+    pre-commit hook.
+
+## `kis unlock` findings
+
+1. Stale key after a rotation: a partner who doesn't re-run `kis unlock`
+   keeps encrypting with the retired key, which the removed partner can
+   read. Fix: a key ID per group (#8). Scenarios `stale_key_*.txtar` on
+   branch `fix/8-stale-key`.
+2. One damaged `.kis/keys/*.age` file blocks unlock for everyone whose name
+   sorts after it, and the error doesn't name it (#39). Scenarios
+   `broken_access_file_*.txtar` on branch `fix/39-broken-access-file`.
+3. Unlock brings back a secret deleted from disk without staging the
+   deletion (#43). Decision: not a bug to guard. Nothing is lost or leaked,
+   and the behaviour is pinned by `deleted_tracked_secret.txtar`. To do: a
+   troubleshooting entry, and close #43.
+4. ~~Unlock without access sets git up and refuses plaintext commits~~:
+   correct, covered by `keyless_clone.txtar`.
+5. ~~Every command finds your key through `keys.Resolve`~~: confirmed.
+   Cosmetic: `noteOtherIdentity` (keygen) reads the environment variables
+   itself.
+6. During a merge with a conflict on `.env`, `kis status` lists `.env` once
+   per conflict stage and says "safe to push: yes". To decide: file an
+   issue.
+
+## Loose ends
+
+- `kis add --identity`: confusing; left as it is for now.
+- `kis add NAME NEW_KEY --force`: one line saying that if the old key
+  leaked, run `kis rotate`. Not done.
+- ~~Testing method written into CLAUDE.md ("How to test")~~.
