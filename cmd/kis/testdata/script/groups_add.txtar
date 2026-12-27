@@ -86,7 +86,7 @@ stdout '✓ removed ana from default'
 exec git commit -qm 'remove ana from default'
 
 # ...then delete the group by hand, and recreate its secrets with new values.
-exec git rm -rq .kis/keys/secret
+exec git rm -rq .kis/keys/secret .kis/keys/secret.id
 # (delete ana's line from .kis/recipients.toml: here, the file as it was before she joined)
 exec git show before-ana:.kis/recipients.toml
 cp stdout .kis/recipients.toml

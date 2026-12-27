@@ -18,7 +18,12 @@ const (
 	FileUntracked  = "untracked"       // matches .gitencrypt, not added yet
 	FileIgnored    = "ignored"         // matches .gitencrypt, hidden by .gitignore
 	FileWrongGroup = "wrong-group"     // encrypted with another group's key
+	FileOldKey     = "old-key"         // encrypted with a key that is no longer current
+	FileConflict   = "conflict"        // merge conflict not resolved
 )
+
+// oldKeyFix is how a file encrypted with an old key gets the current one.
+const oldKeyFix = "kis unlock re-encrypts it with the current key (it needs the old key, or the plaintext on disk), then commit; if this clone never had that key, whoever committed the file does this"
 
 // Problem severities: only errors make a repository unsafe to push.
 const (
@@ -85,11 +90,27 @@ func (r *Repo) Audit(since string) (Audit, error) {
 		return a, err
 	}
 	held := r.HeldGroups()
+	for _, g := range r.StaleGroups() {
+		add(Problem{Severity: SeverityError, Message: StaleKeyError{g}.Error(), Fix: "kis unlock"})
+	}
+	unmerged, err := r.Unmerged()
+	if err != nil {
+		return a, err
+	}
+	oldKey, err := r.OldKeySecrets(secrets, ":")
+	if err != nil {
+		return a, err
+	}
 	for _, p := range secrets {
 		state := FileEncrypted
 		blob, err := gitx.RunInput(r.Root, nil, "cat-file", "blob", ":"+p)
 		indexGroup, encrypted := crypt.GroupOf(blob)
-		if err == nil && !encrypted {
+		if slices.Contains(unmerged, p) {
+			state = FileConflict
+			add(Problem{Severity: SeverityError, Path: p,
+				Message: "merge conflict not resolved",
+				Fix:     "resolve the conflict and git add the file (kis encrypts it)"})
+		} else if err == nil && !encrypted {
 			state = FilePlainIndex
 			add(Problem{Severity: SeverityError, Path: p,
 				Message: "staged in plaintext",
@@ -99,6 +120,11 @@ func (r *Repo) Audit(since string) (Audit, error) {
 			add(Problem{Severity: SeverityError, Path: p,
 				Message: "encrypted for group " + indexGroup + " but .gitencrypt puts it in " + groups[p] + ": members of " + indexGroup + " could read it",
 				Fix:     "kis sync (you need the key of both groups)"})
+		} else if slices.Contains(oldKey, p) {
+			state = FileOldKey
+			add(Problem{Severity: SeverityError, Path: p,
+				Message: "encrypted with an old key of group " + indexGroup + ", not the current one: whoever had that key (removed partners included) can read it",
+				Fix:     oldKeyFix})
 		} else if hasHead {
 			if blob, err := gitx.RunInput(r.Root, nil, "cat-file", "blob", "HEAD:"+p); err == nil && !crypt.IsEncrypted(blob) {
 				state = FilePlainHead
@@ -215,6 +241,13 @@ func (r *Repo) plaintextCommits(since string) ([]leak, error) {
 			} else if g != groups[p] {
 				leaks = append(leaks, leak{c[:12], p, "a commit to be pushed encrypts it for group " + g + " instead of " + groups[p], false})
 			}
+		}
+		old, err := r.OldKeySecrets(secrets, c)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range old {
+			leaks = append(leaks, leak{c[:12], p, "a commit to be pushed encrypts it with an old key of its group: whoever had that key (removed partners included) can read it", false})
 		}
 		local, err := r.localPlaintext(gitx.SplitZ(changed), c, true)
 		if err != nil {

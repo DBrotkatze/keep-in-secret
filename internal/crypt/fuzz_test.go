@@ -16,15 +16,24 @@ func FuzzDecrypt(f *testing.F) {
 	f.Add(g.Encrypt([]byte("A=1\n")))
 	f.Add(append([]byte{}, Magic...))
 	f.Add(append(append([]byte{}, MagicV2...), 200))
+	f.Add(append(append([]byte{}, MagicV3...), 200))
+	f.Add(c.encryptLegacy([]byte("A=1\n")))
+	f.Add(g.encryptLegacy([]byte("A=1\n")))
 	f.Add([]byte("plain"))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		GroupOf(data) // must not panic either
+		HeaderOf(data) // must not panic either
 		for _, c := range []*Cipher{c, g} {
 			plain, err := c.Decrypt(data)
 			if err != nil {
 				continue
 			}
-			if !bytes.Equal(c.Encrypt(plain), data) {
+			// v3 must be exactly what Encrypt writes; older files exactly
+			// what their legacy encoding wrote.
+			want := c.Encrypt(plain)
+			if !bytes.HasPrefix(data, MagicV3) {
+				want = c.encryptLegacy(plain)
+			}
+			if !bytes.Equal(want, data) {
 				t.Fatalf("accepted ciphertext that Encrypt would not produce")
 			}
 		}

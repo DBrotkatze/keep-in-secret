@@ -24,6 +24,7 @@ func TestBlockAndLLMsTxtAgree(t *testing.T) {
 			"`kis status --check --since origin/main`",
 			"`.env*.local` files are local: never commit them; don't remove them from `.gitignore`.",
 			"Never run `kis keygen --force` yourself: it replaces the developer's key, and their repositories still only know the old one. Ask the developer.",
+			"Never work around the refusal: with the old key, removed partners could read what you commit.",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s lacks %q", name, want)

@@ -84,8 +84,11 @@ working tree (.env plaintext)
   with [age](https://age-encryption.org): `.kis/keys/<name>.age`. Only their private
   key can open it. Public keys are listed in `.kis/recipients.toml`.
 - After `kis unlock`, the master key is cached in `.git/kis/key` (never committed).
+- After `kis remove` or `kis rotate`, every partner runs `kis unlock` once after
+  pulling. Until then their clone refuses to encrypt with the old key, which the
+  removed partner still has. `.kis/keys/*.id` records which key is current.
 - A pre-commit check blocks any commit that would store a `.gitencrypt` file in
-  plaintext, or where `.gitattributes` is out of date.
+  plaintext or with an old key, or where `.gitattributes` is out of date.
 - Merges of encrypted files work like normal text merges: kis decrypts both
   sides, merges, and stores the result encrypted. Conflict markers show up in
   your working copy as plaintext.

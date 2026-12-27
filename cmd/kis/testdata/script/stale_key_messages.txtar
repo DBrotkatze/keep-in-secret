@@ -1,0 +1,51 @@
+# Issue #8. What people see around a rotation: kis remove says partners must
+# run kis unlock (not that they get the key automatically); the pull that
+# brings a newer key names kis unlock; kis status on the stale clone shows
+# the stale key, and --check fails.
+
+# Setup: owner, ana and bob share the repository (bob only so the owner can
+# remove him); ana's clone is unlocked with the first repository key (K1).
+cd app
+exec git init -q
+exec kis init -y --name owner
+exec git add .
+exec git commit -qm init
+exec git remote add origin $REMOTE
+exec git push -q -u origin main
+as ana
+exec kis keygen
+pubkey ANA
+as bob
+exec kis keygen
+pubkey BOB
+as owner
+exec kis add ana $ANA
+exec kis add bob $BOB
+exec git commit -qm partners
+exec git push -q
+as ana
+cd $WORK
+exec git clone -q $REMOTE ana
+cd ana
+exec kis unlock
+
+# kis remove: the message tells partners to run kis unlock.
+as owner
+cd $WORK/app
+exec kis remove bob
+! stdout 'get the new key automatically'
+stdout 'kis unlock'
+exec git commit -qm 'remove bob'
+exec git push -q
+
+# Ana's pull names the fix, and kis status reports the stale key.
+as ana
+cd $WORK/ana
+exec git pull -q
+stderr 'kis unlock'
+! exec kis status --check
+stdout 'rotated'
+stdout 'kis unlock'
+
+-- app/.env --
+DB=v1

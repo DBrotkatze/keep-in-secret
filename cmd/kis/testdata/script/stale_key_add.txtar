@@ -1,0 +1,72 @@
+# Issue #8. kis add from a clone whose cached key is stale (the key was
+# rotated and ana didn't run kis unlock) must refuse and write nothing:
+# otherwise carol gets the retired key K1. After kis unlock, carol gets K2
+# and reads the current secrets.
+
+# Setup: owner, ana and bob share the repository; every clone is unlocked
+# with the first repository key (K1).
+cd app
+exec git init -q
+exec kis init -y --name owner
+exec git add .
+exec git commit -qm init
+exec git remote add origin $REMOTE
+exec git push -q -u origin main
+as ana
+exec kis keygen
+pubkey ANA
+as bob
+exec kis keygen
+pubkey BOB
+as owner
+exec kis add ana $ANA
+exec kis add bob $BOB
+exec git commit -qm partners
+exec git push -q
+as ana
+cd $WORK
+exec git clone -q $REMOTE ana
+cd ana
+exec kis unlock
+as bob
+cd $WORK
+exec git clone -q $REMOTE bob
+cd bob
+exec kis unlock
+
+# The owner removes bob: the key rotates to K2.
+as owner
+cd $WORK/app
+exec kis remove bob
+exec git commit -qm 'remove bob'
+exec git push -q
+
+as carol
+exec kis keygen
+pubkey CAROL
+
+# Ana pulls without kis unlock and tries to add carol: refused, nothing written.
+as ana
+cd $WORK/ana
+exec git pull -q
+snapshot before
+! exec kis add carol $CAROL
+stderr 'kis unlock'
+changed before
+
+# After kis unlock, carol gets the current key.
+exec kis unlock
+exec kis add carol $CAROL
+exec git commit -qm carol
+exec git push -q
+
+as carol
+cd $WORK
+exec git clone -q $REMOTE carol
+cd carol
+exec kis unlock
+! encrypted .env
+grep 'DB=v1' .env
+
+-- app/.env --
+DB=v1

@@ -256,9 +256,11 @@ func (r *Repo) cachePath(group string) string {
 }
 
 // GroupKey returns a group's cached master key, ErrLocked when this clone
-// has none (locked, or not a member).
+// has none (locked, or not a member), and a StaleKeyError when it is no
+// longer the group's current key (.kis/keys/GROUP.id): that key must not
+// encrypt anything new, since partners removed since then hold it.
 func (r *Repo) GroupKey(group string) ([]byte, error) {
-	k, err := os.ReadFile(r.cachePath(group))
+	k, err := r.cachedKey(group)
 	if os.IsNotExist(err) {
 		if group != crypt.DefaultGroup {
 			return nil, fmt.Errorf("no key for group %s here: ask a member to run `kis add YOUR_NAME --group %s`, then `kis unlock`", group, group)
@@ -268,8 +270,12 @@ func (r *Repo) GroupKey(group string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(k) != crypt.KeySize {
-		return nil, errors.New("corrupted key cache: run `kis unlock` again")
+	id, err := r.CommittedKeyID(group, "")
+	if err != nil {
+		return nil, err
+	}
+	if id != "" && crypt.KeyID(k) != id {
+		return nil, StaleKeyError{group}
 	}
 	return k, nil
 }
@@ -277,15 +283,22 @@ func (r *Repo) GroupKey(group string) ([]byte, error) {
 // MasterKey is the default group's key.
 func (r *Repo) MasterKey() ([]byte, error) { return r.GroupKey(crypt.DefaultGroup) }
 
+// SaveGroupKey caches k as group's key. A different key cached before is
+// retired, so files encrypted with it stay readable here.
 func (r *Repo) SaveGroupKey(group string, k []byte) error {
 	p := r.cachePath(group)
+	if old, err := r.cachedKey(group); err == nil && !bytes.Equal(old, k) {
+		if err := r.retire(old); err != nil {
+			return err
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
 	return os.WriteFile(p, k, 0o600)
 }
 
-// HeldGroups lists the groups whose key is cached in this clone.
+// HeldGroups lists the groups whose current key is cached in this clone.
 func (r *Repo) HeldGroups() []string {
 	var out []string
 	for _, g := range r.Groups() {
@@ -296,9 +309,12 @@ func (r *Repo) HeldGroups() []string {
 	return out
 }
 
-// ForgetKeys removes every cached group key.
+// ForgetKeys removes every cached group key, retired ones included.
 func (r *Repo) ForgetKeys() error {
 	if err := os.RemoveAll(filepath.Join(r.GitDir, "kis", "groups")); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(r.retiredDir()); err != nil {
 		return err
 	}
 	err := os.Remove(r.cachePath(crypt.DefaultGroup))
@@ -417,12 +433,20 @@ func (r *Repo) filterMatches(paths []string, cached bool) ([]string, error) {
 	return matched, nil
 }
 
+// lsFiles lists index paths once each: git repeats a path with a merge
+// conflict once per stage.
 func (r *Repo) lsFiles(args ...string) ([]string, error) {
 	out, err := gitx.RunInput(r.Root, nil, append([]string{"ls-files", "-z"}, args...)...)
 	if err != nil {
 		return nil, err
 	}
-	return gitx.SplitZ(out), nil
+	var paths []string
+	for _, p := range gitx.SplitZ(out) {
+		if len(paths) == 0 || paths[len(paths)-1] != p {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
 }
 
 // TrackedSecrets lists tracked files that kis encrypts.
@@ -634,8 +658,9 @@ func (r *Repo) Renormalize(paths []string) error {
 
 // Refresh re-checks-out tracked secrets whose working copy does not match the
 // lock state (ciphertext while unlocked, plaintext while locked), so the
-// smudge filter rewrites them. It returns how many files were rewritten.
-func (r *Repo) Refresh(paths []string, wantEncrypted bool) (int, error) {
+// smudge filter rewrites them. It returns the files it rewrote; a rewritten
+// file can still be ciphertext when this clone has no key that opens it.
+func (r *Repo) Refresh(paths []string, wantEncrypted bool) ([]string, error) {
 	var stale []string
 	for _, p := range paths {
 		data, err := os.ReadFile(r.path(p))
@@ -644,13 +669,13 @@ func (r *Repo) Refresh(paths []string, wantEncrypted bool) (int, error) {
 		}
 	}
 	if len(stale) == 0 {
-		return 0, nil
+		return nil, nil
 	}
 	for _, p := range stale {
 		_ = os.Remove(r.path(p))
 	}
 	_, err := r.Git(append([]string{"checkout", "--"}, stale...)...)
-	return len(stale), err
+	return stale, err
 }
 
 // WriteAgentNotes adds or refreshes the kis section of AGENTS.md and of the

@@ -30,7 +30,7 @@ snapshot before-unlock
 stdout '✓ configured git filters and pre-commit check'
 stderr 'no key found on this machine'
 stderr 'git is set up so secret files can''t be committed in plaintext from this clone\.'
-changed before-unlock ~.git/config +.git/hooks/pre-commit
+changed before-unlock ~.git/config +.git/hooks/pre-commit +.git/hooks/pre-merge-commit
 grep 'process = .*filter-process' .git/config
 ! exists .git/kis/key
 encrypted .env

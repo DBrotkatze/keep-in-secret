@@ -95,7 +95,7 @@ func cmdInit(args []string) error {
 	}
 
 	master := crypt.NewKey()
-	if err := r.SaveGroupKey(crypt.DefaultGroup, master); err != nil {
+	if err := r.UseNewKey(crypt.DefaultGroup, master); err != nil {
 		return err
 	}
 	if err := r.WrapFor(crypt.DefaultGroup, me, master, []string{pub}); err != nil {
@@ -822,7 +822,7 @@ func groupKey(r *repo.Repo, rs repo.Recipients, group string) (master []byte, cr
 	if err := r.WrapFor(group, me, master, rs[me]); err != nil {
 		return nil, "", err
 	}
-	return master, me, r.SaveGroupKey(group, master)
+	return master, me, r.UseNewKey(group, master)
 }
 
 // whoAmI finds the partner whose public key is one of this machine's keys.
@@ -925,7 +925,9 @@ func cmdRemove(args []string) error {
 		if *noRotate {
 			continue
 		}
-		if _, err := r.GroupKey(g); err != nil {
+		if _, err := r.GroupKey(g); errors.Is(err, repo.ErrStaleKey) {
+			return err
+		} else if err != nil {
 			return fmt.Errorf("you are not in group %s, so you can't rotate its key; ask one of %s, or use --no-rotate", g, strings.Join(r.Members(g), ", "))
 		}
 		if err := checkClean(r, g, *force); err != nil {
@@ -972,9 +974,13 @@ func cmdRemove(args []string) error {
 		fmt.Println("\nCommit and push.")
 		return nil
 	}
-	fmt.Println("\nCommit and push. Partners who pull will get the new key automatically.")
+	fmt.Println("\n" + rotatedNext)
 	return nil
 }
+
+// rotatedNext ends kis remove and kis rotate: other clones keep the old key
+// until they unlock again, and can't encrypt until they do (#8).
+const rotatedNext = "Commit and push. Partners run `kis unlock` after they pull, to get the new key (until then their clone refuses to encrypt)."
 
 func cmdRotate(args []string) error {
 	fs := newFlags("rotate")
@@ -996,6 +1002,9 @@ func cmdRotate(args []string) error {
 		}
 	}
 	if len(groups) == 0 {
+		if stale := r.StaleGroups(); len(stale) > 0 {
+			return repo.StaleKeyError{Group: stale[0]}
+		}
 		return repo.ErrLocked
 	}
 	for _, g := range groups {
@@ -1006,7 +1015,7 @@ func cmdRotate(args []string) error {
 	if _, err := r.Git("add", "--", repo.Dir); err != nil {
 		return err
 	}
-	fmt.Println("\nCommit and push. Partners who pull will get the new key automatically.")
+	fmt.Println("\n" + rotatedNext)
 	return nil
 }
 
@@ -1033,7 +1042,7 @@ func rotateGroup(r *repo.Repo, rs repo.Recipients, group string, force bool) err
 			return err
 		}
 	}
-	if err := r.SaveGroupKey(group, master); err != nil {
+	if err := r.UseNewKey(group, master); err != nil {
 		return err
 	}
 	if err := r.Renormalize(files); err != nil {
@@ -1180,27 +1189,49 @@ func cmdUnlock(args []string) error {
 		fmt.Fprintln(os.Stderr, wiredNote)
 		return exitError{}
 	}
-	// Start clean: keys of groups you were removed from must not linger.
-	if err := r.ForgetKeys(); err != nil {
-		return err
-	}
+	// Keys of groups you were removed from must not stay current here. Every
+	// key cached before is retired: it can still read files encrypted with
+	// it (a branch made before a rotation), never encrypt.
 	var groups []string
 	for _, g := range r.Groups() {
-		if k, ok := masters[g]; ok {
-			if err := r.SaveGroupKey(g, k); err != nil {
-				return err
-			}
+		if _, ok := masters[g]; ok {
 			groups = append(groups, g)
 		}
+	}
+	if err := r.ReplaceCachedKeys(masters); err != nil {
+		return err
 	}
 	files, locked, err := readable(r)
 	if err != nil {
 		return err
 	}
-	n, err := r.Refresh(files, false)
+	// Files stored with an old key (committed from a clone whose key was out
+	// of date, or merged from a branch made before a rotation) get the
+	// current key in the index; the commit that follows stores it (#8).
+	unmerged, err := r.Unmerged()
 	if err != nil {
 		return err
 	}
+	oldKey, err := r.OldKeySecrets(subtract(files, unmerged), ":")
+	if err != nil {
+		return err
+	}
+	reencrypted, _, err := r.ReencryptIndex(oldKey)
+	if err != nil {
+		return err
+	}
+	rewritten, err := r.Refresh(files, false)
+	if err != nil {
+		return err
+	}
+	// A rewritten file is still ciphertext when no key here opens it.
+	var unreadable []string
+	for _, p := range files {
+		if data, err := os.ReadFile(filepath.Join(r.Root, filepath.FromSlash(p))); err == nil && crypt.IsEncrypted(data) {
+			unreadable = append(unreadable, p)
+		}
+	}
+	n := len(subtract(rewritten, unreadable))
 	// Secrets staged while the filter was missing are plaintext in the index;
 	// `git add` alone may skip them (unchanged stat), so re-clean them here.
 	staged, err := r.StagedPlaintext()
@@ -1228,6 +1259,13 @@ func cmdUnlock(args []string) error {
 	if len(staged) > 0 {
 		step("re-encrypted staged %s", strings.Join(staged, ", "))
 	}
+	if len(reencrypted) > 0 {
+		step("re-encrypted with the current key (they used an old one): %s. Commit them", strings.Join(reencrypted, ", "))
+	}
+	for _, p := range unreadable {
+		fmt.Fprintf(os.Stderr, "kis: can't decrypt %s: it is encrypted with a key this clone never had (committed from a clone whose key was out of date).\n", p)
+		fmt.Fprintf(os.Stderr, "     Whoever committed it runs `kis unlock` in their clone: that re-encrypts it with the current key.\n")
+	}
 	return nil
 }
 
@@ -1251,11 +1289,11 @@ func cmdLock(args []string) error {
 	if err := r.ForgetKeys(); err != nil {
 		return err
 	}
-	n, err := r.Refresh(secrets, true)
+	rewritten, err := r.Refresh(secrets, true)
 	if err != nil {
 		return err
 	}
-	step("locked; %d file(s) back to ciphertext. Run `kis unlock` to decrypt again", n)
+	step("locked; %d file(s) back to ciphertext. Run `kis unlock` to decrypt again", len(rewritten))
 	return nil
 }
 
@@ -1302,6 +1340,7 @@ type statusJSON struct {
 	Repository  string            `json:"repository,omitempty"`
 	Git         *gitJSON          `json:"git,omitempty"`
 	Unlocked    bool              `json:"unlocked"`
+	KeyStale    bool              `json:"key_out_of_date"`    // a cached key was rotated since: run kis unlock
 	You         string            `json:"you,omitempty"`      // the partner this machine's key belongs to
 	YourKey     string            `json:"your_key,omitempty"` // that key's file, or KIS_PRIVATE_KEY
 	GitFilters  bool              `json:"git_filters"`
@@ -1356,12 +1395,14 @@ func collectStatus(since string) (statusJSON, error) {
 		return statusJSON{}, err
 	}
 	held := r.HeldGroups()
+	stale := r.StaleGroups()
 	st := statusJSON{
 		Version:     version,
 		Initialized: true,
 		Scope:       statusScope,
 		Repository:  r.Root,
-		Unlocked:    len(held) > 0,
+		Unlocked:    len(held) > 0 || len(stale) > 0,
+		KeyStale:    len(stale) > 0,
 		GitFilters:  r.GitConfigured(),
 		PreCommit:   r.HookInstalled(),
 		InSync:      r.AttributesInSync(),
@@ -1396,7 +1437,7 @@ func collectStatus(since string) (statusJSON, error) {
 	}
 	if !st.PreCommit {
 		st.Problems = append(st.Problems, repo.Problem{Severity: repo.SeverityWarning,
-			Message: "the pre-commit check is not installed in this clone", Fix: wireFix})
+			Message: "the pre-commit check is not installed in this clone (kis hooks: pre-commit, pre-merge-commit)", Fix: wireFix})
 	}
 	if st.Git != nil && !st.Git.Supported {
 		st.Problems = append(st.Problems, repo.Problem{Severity: repo.SeverityWarning,
@@ -1442,6 +1483,8 @@ func printStatus(st statusJSON) {
 	state := "unlocked"
 	if !st.Unlocked {
 		state = "LOCKED (run `kis unlock`)"
+	} else if st.KeyStale {
+		state = "unlocked, but the key is OUT OF DATE: it was rotated (run `kis unlock`)"
 	}
 	fmt.Printf("state           %s\n", state)
 	if st.You != "" {

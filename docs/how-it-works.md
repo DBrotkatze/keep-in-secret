@@ -142,9 +142,12 @@ A `pre-commit` hook runs `kis precommit`, which blocks the commit when:
   encrypt holds plaintext. The default `.gitencrypt` excludes local files, so
   the check above can't see them; without this one, a project that doesn't
   gitignore them would commit one developer's tokens in plaintext.
-  `kis status` reports the same for the index, `HEAD` and `--since` commits.
+  `kis status` reports the same for the index, `HEAD` and `--since` commits, or
+- a secret would be stored with an **old key** of its group (see [Key IDs](#key-ids-stale-keys-and-old-keys)).
 
-An existing hook is never overwritten. kis prints the line you need to add to it.
+A `pre-merge-commit` hook runs the same check, because git skips `pre-commit`
+(and the clean filter) when it creates a merge commit by itself. An existing
+hook is never overwritten. kis prints the line you need to add to it.
 
 ---
 
@@ -185,33 +188,33 @@ ever share a nonce.
 
 ### File format
 
+Every file kis writes (kis 0.4 and later) uses format **v3**, whose header
+records the group and the **key ID** of the master key that encrypted it:
+
 ```
 offset  size  field
-0       8     Magic   00 4B 49 53 00 76 31 00   "\0KIS\0v1\0"
-8       12    nonce   HMAC-SHA256(macKey, plaintext)[:12]
-20      n     AES-256-GCM ciphertext
-20+n    16    GCM authentication tag
+0       8     MagicV3 00 4B 49 53 00 76 33 00   "\0KIS\0v3\0"
+8       8     key ID  HKDF-SHA256(master, info="kis key id v1")[:8]
+16      1     g = length of the group name (1–255; "default" for the default group)
+17      g     group name, e.g. "prod"
+17+g    12    nonce   HMAC-SHA256(macKey, plaintext)[:12]
+29+g    n+16  AES-256-GCM ciphertext and tag, aad = bytes 0..17+g
 ```
 
 The leading NUL byte makes git treat the blob as **binary**, so it never tries
-to show a line diff of ciphertext.
+to show a line diff of ciphertext. The whole header is the GCM additional
+data, so relabelling a file's group or key ID fails authentication. Each group
+has its own random master key (same HKDF derivation).
 
-Files in a named group (`.env.production @prod`) use format **v2**, which
-records the group so the right key is picked on checkout:
+The key ID is a public name for a key: it is derived under its own HKDF label,
+so it reveals nothing about the key. Each group's current key ID is committed
+in `.kis/keys/GROUP.id` (see [Key IDs](#key-ids-stale-keys-and-old-keys)).
 
-```
-offset  size  field
-0       8     MagicV2 00 4B 49 53 00 76 32 00   "\0KIS\0v2\0"
-8       1     g = length of the group name (1–255)
-9       g     group name, e.g. "prod"
-9+g     12    nonce   HMAC-SHA256(macKey, plaintext)[:12]
-21+g    n+16  AES-256-GCM ciphertext and tag, aad = bytes 0..9+g
-```
-
-The whole header is the GCM additional data, so relabelling a file's group
-fails authentication. Each group has its own random master key (same HKDF
-derivation). Default-group files stay **v1**, so a repository that never uses
-groups keeps byte-identical ciphertext.
+Older versions wrote **v1** (default group: `"\0KIS\0v1\0"`, nonce,
+ciphertext) and **v2** (named groups: `"\0KIS\0v2\0"`, group length, group,
+nonce, ciphertext). kis still decrypts both, but never writes them: a file
+moves to v3 the next time it is encrypted (an edit, `kis rotate`). They carry
+no key ID, so the checks below skip them.
 
 ---
 
@@ -261,7 +264,8 @@ partner's public key(s), ASCII-armored, and committed:
 ├── recipients.toml    # name → [public keys]
 └── keys/
     ├── juan.age       # master key, age-encrypted to juan's key(s)
-    └── ana.age        # master key, age-encrypted to ana's key(s)
+    ├── ana.age        # master key, age-encrypted to ana's key(s)
+    └── default.id     # ID of the current master key (not secret)
 ```
 
 `kis add ana github:ana` fetches `https://github.com/ana.keys` and keeps only the
@@ -276,6 +280,8 @@ folder; membership is just which files exist:
 .kis/keys/
 ├── juan.age           # default group (everything without @group)
 ├── ana.age
+├── default.id         # ID of the current default key
+├── prod.id            # ID of the current prod key
 └── prod/
     ├── juan.age       # prod master key, for juan
     └── deploy.age     # a member of prod only
@@ -283,7 +289,8 @@ folder; membership is just which files exist:
 
 `.gitencrypt` lines ending in `@prod` become `kis-group=prod` in
 `.gitattributes`. The clean filter asks git for that attribute to choose the
-key; smudge, textconv and the merge driver read the group from the v2 header.
+key; smudge, textconv and the merge driver read the group (and the key ID)
+from the file's header.
 Without a group's key, its files stay ciphertext in your clone, pass through
 `git add` unchanged, and never block your other work. `kis sync` creates a
 group the first time `.gitencrypt` names it, with you as its member.
@@ -295,15 +302,19 @@ group the first time `.gitencrypt` names it, with you as its member.
 
 1. caches the raw master keys at `.git/kis/key` and `.git/kis/groups/GROUP`
    (mode `0600`, never committed, shared across worktrees through the common
-   git dir), dropping keys of groups you are no longer in,
+   git dir), dropping keys of groups you are no longer in. Every key cached
+   before moves to `.git/kis/retired/KEYID`,
 2. wires the filters, merge driver and hook,
 3. re-checks-out tracked secrets so the smudge filter turns them into plaintext,
 4. re-encrypts any secret that was **staged as plaintext** while the filter was
    missing. A plain `git add` can't be trusted to do it: git skips files whose
-   stat info is unchanged since they were staged.
+   stat info is unchanged since they were staged,
+5. re-encrypts, in the index only, every secret stored with an **old key** of
+   its group, using the retired key that opens it, and asks you to commit
+   them. Files no key here opens are named, and not counted as decrypted.
 
-`kis lock` does the reverse: it deletes the cache and checks the files out again
-as ciphertext. It refuses if you have uncommitted changes, unless you pass `--force`.
+`kis lock` does the reverse: it deletes the cache (retired keys included) and
+checks the files out again as ciphertext. It refuses if you have uncommitted changes, unless you pass `--force`.
 
 ### Revoke and rotate
 
@@ -317,10 +328,37 @@ one), and for each:
 
 Other groups' keys and ciphertext are untouched.
 
-Partners who pull get the new `.age` file and the re-encrypted blobs. Their
-cached key is now stale, so they run `kis unlock` again to pick up the new one.
-The removed partner's keys can't open any `.age` file, so new commits stay
-ciphertext for them.
+The new key's ID goes to `.kis/keys/GROUP.id`, and the old key is retired in
+the rotating clone. Partners who pull get the new `.age` file, the new ID and
+the re-encrypted blobs. Their cached key is now **stale**: kis refuses to
+encrypt with it until they run `kis unlock` again (next section). The removed
+partner's keys can't open any `.age` file, so new commits stay ciphertext for
+them.
+
+### Key IDs: stale keys and old keys
+
+A rotation only protects new commits if every clone stops using the old key.
+kis compares two things, without needing any key for the second:
+
+- **A stale cache:** the ID of the cached key differs from `.kis/keys/GROUP.id`
+  in the working tree. The clean filter then refuses to encrypt (`the key was
+  rotated; run kis unlock`), `kis add`, `kis remove` and `kis rotate` refuse
+  before writing anything, and `kis status` reports it. Smudge says the same
+  when a file names a key this clone doesn't have.
+- **A file stored with an old key:** the key ID in a blob's header differs from
+  the group's ID recorded at the same commit (or in the index). That happens
+  when a branch made before a rotation is merged after it. `kis status
+  --check` fails on it (in CI too), and `kis precommit` blocks a commit that
+  would newly store one, including the commit git makes by itself for a merge
+  without conflicts, through a `pre-merge-commit` hook. A file HEAD already
+  stores that way doesn't block other commits; `kis unlock` re-encrypts it.
+
+The merge driver decrypts each side with the key its header names (the
+current key or a retired one), so merging a branch made before a rotation
+works once `kis unlock` has the new key.
+
+Repositories made before key IDs have no `.id` files and only v1/v2 files:
+nothing is compared until the next rotation writes the IDs.
 
 ---
 
@@ -356,7 +394,7 @@ cmd/kis/
   testdata/script/  one .txtar scenario per user journey
 internal/
   agents/           the kis section of AGENTS.md / CLAUDE.md
-  crypt/            deterministic AES-256-GCM (SIV-style), file format, v1 fixture
+  crypt/            deterministic AES-256-GCM (SIV-style), file format, v1 and v3 fixtures
   filter/           clean/smudge rules and the pkt-line filter protocol
   gitencrypt/       .gitencrypt → .gitattributes managed block
   keys/             age/SSH identities, the key rule (Resolve), recipients, github:USER, wrap/unwrap
@@ -381,7 +419,7 @@ Every layer has its own tests, and CI runs all of them on macOS, Linux and Windo
 | End-to-end scenarios | `cmd/kis/testdata/script/*.txtar` | Real `kis` + `git` sessions, several people, one shared remote. Each command's output and **exact** file changes are asserted |
 | Differential | `internal/gitencrypt/semantics_test.go` | `.gitencrypt` matches what real `git check-ignore` would match |
 | Fuzzing | `FuzzDecrypt`, `FuzzRoundTrip`, `FuzzProcess` | Decrypt never accepts forged input; the filter protocol never panics or hangs on malformed input |
-| Frozen fixtures | `internal/*/testdata/v1/` | Future versions still decrypt v1 files **byte for byte** and unwrap v1 keys (age and SSH) |
+| Frozen fixtures | `internal/*/testdata/v1/`, `internal/crypt/testdata/v3/` | Future versions still decrypt v1 files, write v3 files **byte for byte**, and unwrap v1 keys (age and SSH) |
 | Git matrix | `test/docker/`, `make test-docker` | The whole suite on git 2.28 → 2.55 (built from source) and on Ubuntu, Debian, Alpine, Fedora |
 
 A scenario reads like a terminal session:
