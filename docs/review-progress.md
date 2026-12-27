@@ -37,10 +37,10 @@ Started 2026-11-25. Last updated 2026-12-27.
 2. One damaged `.kis/keys/*.age` file blocks unlock for everyone whose name
    sorts after it, and the error doesn't name it (#39). Scenarios
    `broken_access_file_*.txtar` in draft PR #51; the fix is next.
-3. Unlock brings back a secret deleted from disk without staging the
-   deletion (#43). Decision: not a bug to guard. Nothing is lost or leaked,
-   and the behaviour is pinned by `deleted_tracked_secret.txtar`. To do: a
-   troubleshooting entry, and close #43.
+3. ~~Unlock brings back a secret deleted from disk without staging the
+   deletion (#43)~~. Decision: not a bug to guard. Nothing is lost or leaked,
+   and the behaviour is pinned by `deleted_tracked_secret.txtar`. Documented
+   in troubleshooting; #43 closed.
 4. ~~Unlock without access sets git up and refuses plaintext commits~~:
    correct, covered by `keyless_clone.txtar`.
 5. ~~Every command finds your key through `keys.Resolve`~~: confirmed.

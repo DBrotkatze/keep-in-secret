@@ -304,6 +304,17 @@ member of. This is expected: you can keep working and committing around it.
 **What to do:** if you need it, ask a member of the group to run
 `kis add YOUR_NAME --group G`, then run `kis unlock`.
 
+### `kis unlock` brought back a secret file I had deleted
+
+**Cause:** the file was deleted from disk, but the deletion wasn't staged, so
+git still tracks it. `kis unlock` checks out every tracked secret that isn't
+plaintext on disk, and a missing file counts, so it comes back (decrypted)
+and `git status` no longer shows the deletion. Nothing is lost or leaked: git
+still stores it encrypted. Uncommitted edits to a file that exists are kept.
+
+**What to do:** to delete it, stage the deletion: `git rm FILE`, then commit.
+`kis unlock` leaves a staged deletion alone.
+
 ### `this clone's repository key is out of date: the key was rotated`
 
 Also `this clone's key for group G is out of date`, after `refusing to store
